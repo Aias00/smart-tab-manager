@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Tab Manager</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="container">
+    <!-- 头部 -->
+    <header class="header">
+      <div class="header-title">
+        <span class="logo">🗂️</span>
+        <h1>Smart Tab Manager</h1>
+      </div>
+      <div class="header-actions">
+        <button id="settingsBtn" class="icon-btn" title="设置">
+          ⚙️
+        </button>
+      </div>
+    </header>
+
+    <!-- 统计面板 -->
+    <section class="stats-panel">
+      <div class="stat-card">
+        <div class="stat-icon">📊</div>
+        <div class="stat-info">
+          <div class="stat-label">打开</div>
+          <div class="stat-value" id="activeTabs">0</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon">💤</div>
+        <div class="stat-info">
+          <div class="stat-label">休眠</div>
+          <div class="stat-value" id="discardedTabs">0</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon">💾</div>
+        <div class="stat-info">
+          <div class="stat-label">内存</div>
+          <div class="stat-value" id="memoryUsage">0 MB</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 搜索栏 -->
+    <section class="search-section">
+      <div class="search-box">
+        <span class="search-icon">🔍</span>
+        <input type="text" id="searchInput" placeholder="搜索标签页..." autocomplete="off">
+        <button id="clearSearch" class="clear-btn" style="display: none;">✕</button>
+      </div>
+    </section>
+
+    <!-- 标签页列表 -->
+    <section class="tabs-section">
+      <div class="tabs-header">
+        <h2>标签页分组</h2>
+        <div class="view-toggle">
+          <button class="toggle-btn active" data-view="domain">按域名</button>
+          <button class="toggle-btn" data-view="time">按时间</button>
+        </div>
+      </div>
+      
+      <div class="tabs-list" id="tabsList">
+        <!-- 动态填充 -->
+      </div>
+    </section>
+
+    <!-- 会话管理 -->
+    <section class="sessions-section">
+      <div class="sessions-header">
+        <h2>💾 已保存会话</h2>
+        <button id="saveSessionBtn" class="primary-btn">保存当前会话</button>
+      </div>
+      
+      <div class="sessions-list" id="sessionsList">
+        <!-- 动态填充 -->
+      </div>
+    </section>
+
+    <!-- 操作按钮 -->
+    <section class="actions-section">
+      <button id="suspendAllBtn" class="action-btn">
+        <span class="btn-icon">💤</span>
+        <span>休眠未使用</span>
+      </button>
+      <button id="closeDuplicatesBtn" class="action-btn">
+        <span class="btn-icon">🗑️</span>
+        <span>关闭重复</span>
+      </button>
+      <button id="exportAllBtn" class="action-btn">
+        <span class="btn-icon">📤</span>
+        <span>导出会话</span>
+      </button>
+    </section>
+  </div>
+
+  <!-- 设置模态框 -->
+  <div id="settingsModal" class="modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>⚙️ 设置</h2>
+        <button class="close-btn" id="closeSettings">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-item">
+          <label>
+            <input type="checkbox" id="autoSuspendEnabled">
+            启用自动休眠
+          </label>
+        </div>
+        <div class="setting-item">
+          <label>
+            休眠时间（分钟）：
+            <input type="number" id="suspendAfterMinutes" min="1" max="120" value="30">
+          </label>
+        </div>
+        <div class="setting-item">
+          <label>
+            <input type="checkbox" id="excludePinned">
+            排除固定标签页
+          </label>
+        </div>
+        <div class="setting-item">
+          <label>
+            <input type="checkbox" id="excludeAudible">
+            排除正在播放音频的标签页
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="saveSettingsBtn" class="primary-btn">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 保存会话模态框 -->
+  <div id="saveSessionModal" class="modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>💾 保存会话</h2>
+        <button class="close-btn" id="closeSaveSession">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="text" id="sessionName" placeholder="输入会话名称..." class="session-input">
+      </div>
+      <div class="modal-footer">
+        <button id="confirmSaveSession" class="primary-btn">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 导出模态框 -->
+  <div id="exportModal" class="modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>📤 导出会话</h2>
+        <button class="close-btn" id="closeExport">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="export-options">
+          <button class="export-option" data-format="json">
+            <span class="format-icon">📋</span>
+            <span>JSON 格式</span>
+          </button>
+          <button class="export-option" data-format="markdown">
+            <span class="format-icon">📝</span>
+            <span>Markdown 格式</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
