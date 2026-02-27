@@ -4,7 +4,7 @@
 let allTabs = [];
 let sessions = [];
 let settings = {};
-let currentView = 'domain';
+let currentView = 'time';
 let selectedTabs = new Set();
 
 // DOM 元素
@@ -30,6 +30,10 @@ const elements = {
   closeExport: document.getElementById('closeExport'),
   suspendAllBtn: document.getElementById('suspendAllBtn'),
   closeDuplicatesBtn: document.getElementById('closeDuplicatesBtn'),
+  tabsMeta: document.getElementById('tabsMeta'),
+  expandAllBtn: document.getElementById('expandAllBtn'),
+  collapseAllBtn: document.getElementById('collapseAllBtn'),
+  notificationContainer: document.getElementById('notificationContainer'),
   autoSuspendEnabled: document.getElementById('autoSuspendEnabled'),
   suspendAfterMinutes: document.getElementById('suspendAfterMinutes'),
   excludePinned: document.getElementById('excludePinned'),
@@ -38,8 +42,10 @@ const elements = {
 
 // 初始化
 document.addEventListener('DOMContentLoaded', async () => {
-  await loadData();
   setupEventListeners();
+  setLoadingState(true);
+  await loadData();
+  setLoadingState(false);
   renderTabs();
   renderSessions();
 });
@@ -52,7 +58,8 @@ async function loadData() {
     updateStats(stats);
 
     // 获取所有标签页
-    allTabs = await sendMessage({ action: 'getAllTabs' });
+    const tabsResponse = await sendMessage({ action: 'getAllTabs' });
+    allTabs = normalizeTabs(tabsResponse);
 
     // 获取会话
     sessions = await sendMessage({ action: 'getSessions' });
@@ -72,6 +79,8 @@ function sendMessage(request) {
     chrome.runtime.sendMessage(request, (response) => {
       if (chrome.runtime.lastError) {
         reject(chrome.runtime.lastError);
+      } else if (response && response.error) {
+        reject(new Error(response.error));
       } else {
         resolve(response);
       }
@@ -139,6 +148,8 @@ function setupEventListeners() {
   // 操作按钮
   elements.suspendAllBtn.addEventListener('click', handleSuspendAll);
   elements.closeDuplicatesBtn.addEventListener('click', handleCloseDuplicates);
+  elements.expandAllBtn.addEventListener('click', expandAllGroups);
+  elements.collapseAllBtn.addEventListener('click', collapseAllGroups);
 
   // 点击模态框背景关闭
   document.querySelectorAll('.modal').forEach(modal => {
@@ -162,50 +173,61 @@ function setupEventListeners() {
 // 渲染标签页
 function renderTabs(tabsToRender = null) {
   const tabs = tabsToRender || allTabs;
-  
-  if (tabs.length === 0) {
-    elements.tabsList.innerHTML = `
-      <div class="empty-state">
-        <div class="empty-icon">📭</div>
-        <p>没有找到标签页</p>
-      </div>
-    `;
-    return;
+  updateTabsMeta(tabs);
+
+  try {
+    if (tabs.length === 0) {
+      elements.tabsList.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">📭</div>
+          <p>没有找到标签页</p>
+        </div>
+      `;
+      return;
+    }
+
+    let html;
+    if (currentView === 'status') {
+      html = renderGroupedByStatus(tabs);
+    } else {
+      html = renderGroupedByTime(tabs);
+    }
+
+    // 分组渲染异常时自动降级
+    if (!html || !html.trim() || !html.includes('tab-item')) {
+      html = renderFlatTabs(tabs);
+    }
+
+    elements.tabsList.innerHTML = html;
+  } catch (error) {
+    console.error('Render tabs failed, fallback to flat list:', error);
+    elements.tabsList.innerHTML = renderFlatTabs(tabs);
+    showNotification('分组渲染异常，已切换为普通列表', 'warning');
   }
 
-  let html = '';
-  
-  if (currentView === 'domain') {
-    html = renderGroupedByDomain(tabs);
-  } else {
-    html = renderGroupedByTime(tabs);
-  }
-  
-  elements.tabsList.innerHTML = html;
-  
   // 添加分组折叠事件
   document.querySelectorAll('.group-header').forEach(header => {
     header.addEventListener('click', () => {
       const group = header.closest('.tab-group');
       const tabsContainer = group.querySelector('.group-tabs');
       const icon = header.querySelector('.collapse-icon');
-      
+
       tabsContainer.classList.toggle('expanded');
       icon.classList.toggle('expanded');
     });
   });
-  
+
   // 添加标签页事件
   document.querySelectorAll('.tab-item').forEach(item => {
     const tabId = parseInt(item.dataset.tabId);
-    
+
     // 点击打开标签页
     item.addEventListener('click', (e) => {
       if (!e.target.closest('.tab-actions') && !e.target.closest('.tab-checkbox')) {
         openTab(tabId);
       }
     });
-    
+
     // 休眠按钮
     const suspendBtn = item.querySelector('.suspend-btn');
     if (suspendBtn) {
@@ -214,7 +236,7 @@ function renderTabs(tabsToRender = null) {
         handleSuspendTab(tabId);
       });
     }
-    
+
     // 关闭按钮
     const closeBtn = item.querySelector('.close-btn');
     if (closeBtn) {
@@ -223,7 +245,7 @@ function renderTabs(tabsToRender = null) {
         handleCloseTab(tabId);
       });
     }
-    
+
     // 复选框
     const checkbox = item.querySelector('.tab-checkbox');
     if (checkbox) {
@@ -236,7 +258,7 @@ function renderTabs(tabsToRender = null) {
       });
     }
   });
-  
+
   // 分组操作按钮
   document.querySelectorAll('.group-action-btn').forEach(btn => {
     btn.addEventListener('click', async (e) => {
@@ -244,7 +266,7 @@ function renderTabs(tabsToRender = null) {
       const action = btn.dataset.action;
       const group = btn.closest('.tab-group');
       const tabIds = Array.from(group.querySelectorAll('.tab-item')).map(item => parseInt(item.dataset.tabId));
-      
+
       if (action === 'close') {
         for (const tabId of tabIds) {
           await handleCloseTab(tabId);
@@ -258,58 +280,37 @@ function renderTabs(tabsToRender = null) {
   });
 }
 
-// 按域名分组渲染
-function renderGroupedByDomain(tabs) {
-  const groups = groupTabsByDomain(tabs);
-  let html = '';
-  
-  // 按标签页数量排序
-  const sortedGroups = Object.entries(groups).sort((a, b) => b[1].length - a[1].length);
-  
-  for (const [domain, domainTabs] of sortedGroups) {
-    const favicon = domainTabs[0].favIconUrl || '';
-    const discardedCount = domainTabs.filter(t => t.discarded).length;
-    
-    html += `
-      <div class="tab-group">
-        <div class="group-header">
-          <div class="group-title">
-            <span class="collapse-icon">▼</span>
-            ${favicon ? `<img src="${favicon}" class="group-favicon" alt="">` : '🌐'}
-            <span class="group-name">${domain}</span>
-            <span class="group-count">${domainTabs.length}</span>
-            ${discardedCount > 0 ? `<span class="time-label">${discardedCount} 已休眠</span>` : ''}
-          </div>
-          <div class="group-actions">
-            <button class="group-action-btn" data-action="suspend" title="休眠全部">💤</button>
-            <button class="group-action-btn" data-action="close" title="关闭全部">🗑️</button>
-          </div>
-        </div>
-        <div class="group-tabs expanded">
-          ${domainTabs.map(tab => renderTabItem(tab)).join('')}
+function renderFlatTabs(tabs) {
+  return `
+    <div class="tab-group">
+      <div class="group-header">
+        <div class="group-title">
+          <span class="group-name">全部标签页</span>
+          <span class="group-count">${tabs.length}</span>
         </div>
       </div>
-    `;
-  }
-  
-  return html;
+      <div class="group-tabs expanded">
+        ${tabs.map(tab => renderTabItem(tab)).join('')}
+      </div>
+    </div>
+  `;
 }
 
 // 按时间分组渲染
 function renderGroupedByTime(tabs) {
   const groups = groupTabsByTime(tabs);
   let html = '';
-  
+
   const labels = {
     today: '今天',
     yesterday: '昨天',
     thisWeek: '本周',
     older: '更早'
   };
-  
+
   for (const [period, periodTabs] of Object.entries(groups)) {
     if (periodTabs.length === 0) continue;
-    
+
     html += `
       <div class="tab-group">
         <div class="group-header">
@@ -325,31 +326,71 @@ function renderGroupedByTime(tabs) {
       </div>
     `;
   }
-  
+
+  return html;
+}
+
+// 按状态分组渲染
+function renderGroupedByStatus(tabs) {
+  const groups = groupTabsByStatus(tabs);
+  let html = '';
+
+  const config = [
+    { key: 'active', label: '活跃', icon: '🟢' },
+    { key: 'discarded', label: '休眠', icon: '💤' }
+  ];
+
+  for (const { key, label, icon } of config) {
+    const groupTabs = groups[key];
+    if (groupTabs.length === 0) continue;
+
+    html += `
+      <div class="tab-group">
+        <div class="group-header">
+          <div class="group-title">
+            <span class="collapse-icon">▼</span>
+            <span class="group-status-icon">${icon}</span>
+            <span class="group-name">${label}</span>
+            <span class="group-count">${groupTabs.length}</span>
+          </div>
+          <div class="group-actions">
+            ${key === 'active' ? '<button class="group-action-btn" data-action="suspend" title="全部休眠">💤</button>' : ''}
+            <button class="group-action-btn" data-action="close" title="全部关闭">✕</button>
+          </div>
+        </div>
+        <div class="group-tabs expanded">
+          ${groupTabs.map(tab => renderTabItem(tab)).join('')}
+        </div>
+      </div>
+    `;
+  }
+
   return html;
 }
 
 // 渲染单个标签页
 function renderTabItem(tab) {
+  const safeTitle = escapeHtml(tab.title || '(无标题页面)');
+  const safeUrl = escapeHtml(tab.url || tab.pendingUrl || 'about:blank');
   const statusIcon = tab.discarded ? '💤' : (tab.pinned ? '📌' : '');
-  
+
   return `
     <div class="tab-item ${tab.discarded ? 'discarded' : ''}" data-tab-id="${tab.id}">
       <input type="checkbox" class="tab-checkbox">
-      ${tab.favIconUrl ? 
-        `<img src="${tab.favIconUrl}" class="tab-favicon" alt="">` : 
-        '<span class="tab-favicon">📄</span>'}
+      ${tab.favIconUrl ?
+      `<img src="${tab.favIconUrl}" class="tab-favicon" alt="">` :
+      '<span class="tab-favicon">📄</span>'}
       <div class="tab-info">
-        <div class="tab-title">${escapeHtml(tab.title)}</div>
-        <div class="tab-url">${escapeHtml(tab.url)}</div>
+        <div class="tab-title">${safeTitle}</div>
+        <div class="tab-url">${safeUrl}</div>
       </div>
       <div class="tab-status">
         ${statusIcon ? `<span class="tab-status-icon">${statusIcon}</span>` : ''}
       </div>
       <div class="tab-actions">
-        ${!tab.discarded ? 
-          `<button class="tab-action-btn suspend-btn" title="休眠">💤</button>` : 
-          `<button class="tab-action-btn suspend-btn" title="恢复">🔄</button>`}
+        ${!tab.discarded ?
+      `<button class="tab-action-btn suspend-btn" title="休眠">💤</button>` :
+      `<button class="tab-action-btn suspend-btn" title="恢复">🔄</button>`}
         <button class="tab-action-btn close-btn danger" title="关闭">✕</button>
       </div>
     </div>
@@ -367,7 +408,7 @@ function renderSessions() {
     `;
     return;
   }
-  
+
   elements.sessionsList.innerHTML = sessions.map(session => `
     <div class="session-card">
       <div class="session-name">${escapeHtml(session.name)}</div>
@@ -380,13 +421,13 @@ function renderSessions() {
       </div>
     </div>
   `).join('');
-  
+
   // 添加会话按钮事件
   document.querySelectorAll('.session-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const action = btn.dataset.action;
       const sessionId = btn.dataset.id;
-      
+
       if (action === 'restore') {
         handleRestoreSession(sessionId);
       } else if (action === 'export') {
@@ -398,47 +439,23 @@ function renderSessions() {
   });
 }
 
-// 按域名分组
-function groupTabsByDomain(tabs) {
-  const groups = {};
-  
-  tabs.forEach(tab => {
-    try {
-      const url = new URL(tab.url);
-      const domain = url.hostname || 'other';
-      
-      if (!groups[domain]) {
-        groups[domain] = [];
-      }
-      groups[domain].push(tab);
-    } catch (error) {
-      if (!groups['other']) {
-        groups['other'] = [];
-      }
-      groups['other'].push(tab);
-    }
-  });
-  
-  return groups;
-}
-
 // 按时间分组
 function groupTabsByTime(tabs) {
   const now = Date.now();
   const todayStart = new Date().setHours(0, 0, 0, 0);
   const yesterdayStart = todayStart - 24 * 60 * 60 * 1000;
   const weekStart = todayStart - 7 * 24 * 60 * 60 * 1000;
-  
+
   const groups = {
     today: [],
     yesterday: [],
     thisWeek: [],
     older: []
   };
-  
+
   tabs.forEach(tab => {
     const lastAccessed = tab.lastAccessed || 0;
-    
+
     if (lastAccessed >= todayStart) {
       groups.today.push(tab);
     } else if (lastAccessed >= yesterdayStart) {
@@ -449,47 +466,117 @@ function groupTabsByTime(tabs) {
       groups.older.push(tab);
     }
   });
-  
+
+  return groups;
+}
+
+// 按状态分组
+function groupTabsByStatus(tabs) {
+  const groups = {
+    active: [],
+    discarded: []
+  };
+
+  tabs.forEach(tab => {
+    if (tab.discarded) {
+      groups.discarded.push(tab);
+    } else {
+      groups.active.push(tab);
+    }
+  });
+
   return groups;
 }
 
 // 搜索处理
 function handleSearch(e) {
   const query = e.target.value.toLowerCase().trim();
-  
-  elements.clearSearch.style.display = query ? 'block' : 'none';
-  
+
+  elements.clearSearch.classList.toggle('is-hidden', !query);
+
   if (!query) {
     renderTabs();
     return;
   }
-  
+
   const filtered = allTabs.filter(tab => {
-    return tab.title.toLowerCase().includes(query) || 
-           tab.url.toLowerCase().includes(query);
+    return tab.title.toLowerCase().includes(query) ||
+      tab.url.toLowerCase().includes(query);
   });
-  
+
   renderTabs(filtered);
 }
 
 // 清除搜索
 function clearSearch() {
   elements.searchInput.value = '';
-  elements.clearSearch.style.display = 'none';
+  elements.clearSearch.classList.add('is-hidden');
   renderTabs();
+}
+
+function updateTabsMeta(tabs) {
+  const total = tabs.length;
+  const active = tabs.filter(tab => !tab.discarded).length;
+  const suspended = tabs.filter(tab => tab.discarded).length;
+  elements.tabsMeta.textContent = `共 ${total} 个标签页 · 活跃 ${active} · 休眠 ${suspended}`;
+}
+
+function expandAllGroups() {
+  document.querySelectorAll('.group-tabs').forEach(group => group.classList.add('expanded'));
+  document.querySelectorAll('.collapse-icon').forEach(icon => icon.classList.add('expanded'));
+}
+
+function collapseAllGroups() {
+  document.querySelectorAll('.group-tabs').forEach(group => group.classList.remove('expanded'));
+  document.querySelectorAll('.collapse-icon').forEach(icon => icon.classList.remove('expanded'));
+}
+
+function setLoadingState(isLoading) {
+  if (!isLoading) {
+    const loadingNode = elements.tabsList.querySelector('.loading');
+    if (loadingNode) loadingNode.remove();
+    return;
+  }
+
+  elements.tabsList.innerHTML = `
+    <div class="loading">
+      <div class="loading-title">正在加载标签页...</div>
+      <div class="loading-lines">
+          <span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+    </div>
+  `;
+}
+
+function normalizeTabs(inputTabs) {
+  if (!Array.isArray(inputTabs)) return [];
+
+  return inputTabs
+    .filter(tab => tab && typeof tab === 'object')
+    .map(tab => ({
+      ...tab,
+      title: typeof tab.title === 'string' ? tab.title.trim() : '',
+      url: typeof tab.url === 'string' ? tab.url : '',
+      pendingUrl: typeof tab.pendingUrl === 'string' ? tab.pendingUrl : '',
+      id: Number.isInteger(tab.id) ? tab.id : null,
+      windowId: Number.isInteger(tab.windowId) ? tab.windowId : null,
+      discarded: Boolean(tab.discarded),
+      pinned: Boolean(tab.pinned)
+    }))
+    .filter(tab => tab.id !== null);
 }
 
 // 打开标签页
 async function openTab(tabId) {
   const tab = allTabs.find(t => t.id === tabId);
   if (!tab) return;
-  
+
   try {
     // 如果标签页已休眠，先恢复
     if (tab.discarded) {
       await sendMessage({ action: 'restoreTab', tabId });
     }
-    
+
     // 激活标签页
     await chrome.tabs.update(tabId, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true });
@@ -502,14 +589,14 @@ async function openTab(tabId) {
 async function handleSuspendTab(tabId) {
   const tab = allTabs.find(t => t.id === tabId);
   if (!tab) return;
-  
+
   try {
     if (tab.discarded) {
       await sendMessage({ action: 'restoreTab', tabId });
     } else {
       await sendMessage({ action: 'suspendTab', tabId });
     }
-    
+
     await loadData();
     renderTabs();
     showNotification(tab.discarded ? '标签页已恢复' : '标签页已休眠', 'success');
@@ -566,12 +653,12 @@ async function handleCloseDuplicates() {
 // 保存会话
 async function handleSaveSession() {
   const name = elements.sessionName.value.trim();
-  
+
   if (!name) {
     showNotification('请输入会话名称', 'warning');
     return;
   }
-  
+
   try {
     const result = await sendMessage({ action: 'saveSession', name });
     if (result.success) {
@@ -604,7 +691,7 @@ async function handleRestoreSession(sessionId) {
 // 删除会话
 async function handleDeleteSession(sessionId) {
   if (!confirm('确定要删除这个会话吗？')) return;
-  
+
   try {
     const result = await sendMessage({ action: 'deleteSession', sessionId });
     if (result.success) {
@@ -635,16 +722,16 @@ async function handleExportSession(sessionId) {
 // 导出所有标签页
 async function handleExportAll(format) {
   elements.exportModal.classList.remove('active');
-  
+
   try {
     const session = {
       name: 'Current Tabs',
       tabs: allTabs.map(t => ({ title: t.title, url: t.url, favIconUrl: t.favIconUrl })),
       createdAt: Date.now()
     };
-    
+
     let content, filename, mimeType;
-    
+
     if (format === 'json') {
       content = JSON.stringify(session, null, 2);
       filename = `tabs-${Date.now()}.json`;
@@ -657,7 +744,7 @@ async function handleExportAll(format) {
       filename = `tabs-${Date.now()}.md`;
       mimeType = 'text/markdown';
     }
-    
+
     downloadFile(content, filename, mimeType);
     showNotification('导出成功', 'success');
   } catch (error) {
@@ -674,7 +761,7 @@ async function saveSettings() {
     excludePinned: elements.excludePinned.checked,
     excludeAudible: elements.excludeAudible.checked
   };
-  
+
   try {
     await sendMessage({ action: 'updateSettings', settings: newSettings });
     settings = newSettings;
@@ -709,28 +796,15 @@ function downloadFile(content, filename, mimeType) {
 
 // 显示通知
 function showNotification(message, type = 'info') {
-  // 创建通知元素
   const notification = document.createElement('div');
-  notification.style.cssText = `
-    position: fixed;
-    top: 20px;
-    right: 20px;
-    padding: 12px 20px;
-    background: ${type === 'success' ? '#22c55e' : type === 'error' ? '#ef4444' : type === 'warning' ? '#f59e0b' : '#3b82f6'};
-    color: white;
-    border-radius: 8px;
-    font-size: 14px;
-    z-index: 2000;
-    animation: slideIn 0.3s ease-out;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-  `;
+  notification.className = `toast toast-${type}`;
   notification.textContent = message;
-  
-  document.body.appendChild(notification);
-  
+
+  elements.notificationContainer.appendChild(notification);
+
   setTimeout(() => {
-    notification.style.animation = 'slideOut 0.3s ease-out';
-    setTimeout(() => notification.remove(), 300);
+    notification.classList.add('leave');
+    setTimeout(() => notification.remove(), 260);
   }, 3000);
 }
 
@@ -744,9 +818,9 @@ function escapeHtml(text) {
 // 日期格式化
 function formatDate(timestamp) {
   const date = new Date(timestamp);
-  return date.toLocaleDateString('zh-CN', { 
-    year: 'numeric', 
-    month: 'short', 
+  return date.toLocaleDateString('zh-CN', {
+    year: 'numeric',
+    month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit'
@@ -765,31 +839,5 @@ function debounce(func, wait) {
     timeout = setTimeout(later, wait);
   };
 }
-
-// 添加动画样式
-const style = document.createElement('style');
-style.textContent = `
-  @keyframes slideIn {
-    from {
-      transform: translateX(100%);
-      opacity: 0;
-    }
-    to {
-      transform: translateX(0);
-      opacity: 1;
-    }
-  }
-  @keyframes slideOut {
-    from {
-      transform: translateX(0);
-      opacity: 1;
-    }
-    to {
-      transform: translateX(100%);
-      opacity: 0;
-    }
-  }
-`;
-document.head.appendChild(style);
 
 console.log('Smart Tab Manager popup loaded');
